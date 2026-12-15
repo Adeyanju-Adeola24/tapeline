@@ -57,10 +57,15 @@ const fail = Number((result.output.match(/^# fail (\d+)$/m) || [])[1] || 0);
 const lines = result.output.split('\n');
 const clean = lines
   .filter((line) => !/^# (Subtest|  ---|  \.\.\.|duration_ms)/.test(line))
-  .filter((line) => !/^ok \d+ - /.test(line))
-  .filter((line) => !/^# tests |^# suites |^# pass |^# fail |^# cancelled |^# skipped |^# todo /.test(line));
+  .filter((line) => !/^ok \d+ - /.test(line));
 
-const body = clean.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+const summary = [
+  '# tapeline test suite',
+  '# ' + pass + ' passing, ' + fail + ' failing, ' + tests + ' tests total',
+  '# run with: npm test'
+];
+
+const body = summary.concat(clean).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 
 const source = fs.readFileSync(INDEX, 'utf8');
 const start = source.indexOf('<!-- REPORT:START -->');
