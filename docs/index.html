@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tapeline — a webhook receiver that verifies signatures and lets you replay</title>
+<meta name="description" content="tapeline is a zero-dependency webhook receiver: HMAC signature verification, idempotency keys, an audit trail and replay — with a CLI and a real test suite.">
+<meta name="theme-color" content="#08090b">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <p class="kicker">tapeline / webhook receiver</p>
+    <h1>Webhooks that<br>verify, dedupe and replay.</h1>
+    <p class="lede">A webhook inbox with the three things every one of them is missing: a signature check that actually rejects, an idempotency key that actually stops the double payment, and a replay button for when the handler crashed at 3am.</p>
+    <div class="facts">
+      <span><b>0</b>dependencies</span>
+      <span><b>Node</b>built-ins only</span>
+      <span><b>1&nbsp;MiB</b>body ceiling</span>
+      <span><b>SQLite</b>via node:sqlite</span>
+    </div>
+    <div class="actions">
+      <a class="btn" href="https://github.com/Adeyanju-Adeola24/tapeline" target="_blank" rel="noopener">SOURCE on GitHub ↗</a>
+      <a class="btn ghost" href="#quickstart">Quick start</a>
+      <a class="btn ghost" href="#report">Test report</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section class="panel">
+  <h2>Why</h2>
+  <p>Every product eventually needs a webhook inbox, and almost everybody gets the same three things wrong:</p>
+  <ul class="bullets">
+    <li><b>No signature check</b> — anyone who finds the URL can post anything, and your handler trusts it.</li>
+    <li><b>No idempotency</b> — the sender retries because it did not get your 2xx, and you process the payment twice.</li>
+    <li><b>No replay</b> — the event arrived, the handler crashed, and the payload is gone. You cannot retry it because you never stored it.</li>
+  </ul>
+  <p>tapeline is the receiver with those three done properly, plus an audit trail you can read.</p>
+</section>
+
+<section class="panel" id="quickstart">
+  <h2>Quick start</h2>
+
+  <h3>1 — Create a channel</h3>
+  <p>The secret is returned once and never again.</p>
+<pre class="code"><code>curl -X POST http://127.0.0.1:4000/channels \
+  -H 'content-type: application/json' \
+  -d '{"name":"billing","subscriberUrl":"https://my-app.example/hooks/tapeline"}'</code></pre>
+<pre class="code out"><code>{
+  "channel": {
+    "id": "ch_1a2b3c4d5e6f",
+    "name": "billing",
+    "subscriberUrl": "https://my-app.example/hooks/tapeline",
+    "allowReplayUrl": false,
+    "tolerance": 300,
+    "createdAt": "2026-12-15T08:00:00.000Z"
+  },
+  "secret": "whsec_…"
+}</code></pre>
+
+  <h3>2 — Send a signed event</h3>
+<pre class="code"><code>BODY='{"event":"invoice.paid","invoiceId":"inv_42"}'
+SECRET='whsec_…'
+
+# mac = HMAC-SHA256(secret, body)
+MAC=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $2}')
+
+curl -X POST http://127.0.0.1:4000/hooks/ch_1a2b3c4d5e6f \
+  -H 'content-type: application/json' \
+  -H "x-tapeline-signature: sha256=$MAC" \
+  -d "$BODY"</code></pre>
+<pre class="code out"><code>{ "id": "ev_9f8e7d6c5b4a", "received": "2026-12-15T08:00:01.000Z", "channel": "ch_1a2b3c4d5e6f" }</code></pre>
+
+  <h3>3 — Read it back, then replay it</h3>
+<pre class="code"><code>curl http://127.0.0.1:4000/events?channel=ch_1a2b3c4d5e6f
+curl -X POST http://127.0.0.1:4000/events/ev_9f8e7d6c5b4a/replay</code></pre>
+
+  <h3>Run it</h3>
+<pre class="code"><code>git clone https://github.com/Adeyanju-Adeola24/tapeline.git
+cd tapeline
+npm test        # no install step — there are no dependencies
+npm start       # serves on http://127.0.0.1:4000</code></pre>
+</section>
+
+<section class="panel">
+  <h2>The signature scheme</h2>
+  <p>Two header forms are accepted in <code>x-tapeline-signature</code>.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Form</th><th>Signed payload</th><th>Use it when</th></tr></thead>
+    <tbody>
+      <tr><td><code>sha256=<hex></code></td><td>the raw body</td><td>you do not care about replay attacks</td></tr>
+      <tr><td><code>t=<unix>,v1=<hex></code></td><td><code><unix>.<raw body></code></td><td>production — a timestamp window (default 300s) rejects a captured signature</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul class="bullets">
+    <li>Signatures are compared in <b>constant time</b> with <code>crypto.timingSafeEqual</code>.</li>
+    <li>The signature is computed over the <b>exact bytes that arrived</b>. The body is read raw and parsed only after it verifies.</li>
+    <li>A body that fails the check is <b>never stored</b> — it gets a 401 and leaves no trace in the database.</li>
+    <li>A timestamped signature outside the channel tolerance is rejected with 401 before anything is written.</li>
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>Idempotency</h2>
+  <p>Send an <code>Idempotency-Key</code> header, or put <code>tapeline_idempotency_key</code> in the payload:</p>
+<pre class="code"><code>curl -X POST http://127.0.0.1:4000/hooks/ch_1a2b3c4d5e6f \
+  -H "x-tapeline-signature: sha256=$MAC" \
+  -H 'idempotency-key: invoice-42' \
+  -d "$BODY"</code></pre>
+  <p>The first delivery is stored and answered with <b>202</b>. Every repeat comes back with <b>200</b>, the <b>same event id</b> and an <code>x-tapeline-duplicate: true</code> header — and nothing new is written.</p>
+</section>
+
+<section class="panel">
+  <h2>The API</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><span class="m get">POST</span></td><td><code>/hooks/:channel</code></td><td>Receive an event (signed)</td></tr>
+      <tr><td><span class="m get">GET</span></td><td><code>/events</code></td><td>List events — channel, since, limit, cursor</td></tr>
+      <tr><td><span class="m get">GET</span></td><td><code>/events/:id</code></td><td>One event in full</td></tr>
+      <tr><td><span class="m get">POST</span></td><td><code>/events/:id/replay</code></td><td>Replay it to the subscriber</td></tr>
+      <tr><td><span class="m get">DELETE</span></td><td><code>/events/:id</code></td><td>Delete one event</td></tr>
+      <tr><td><span class="m get">GET</span></td><td><code>/channels</code></td><td>List channels — never any secret</td></tr>
+      <tr><td><span class="m get">POST</span></td><td><code>/channels</code></td><td>Create a channel — the secret is shown once</td></tr>
+      <tr><td><span class="m get">GET</span></td><td><code>/health</code></td><td>ok, events, channels, uptime</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p><code>GET /events</code> takes <code>channel</code>, <code>since</code> (ISO date), <code>limit</code> (default 50, capped at 500) and <code>cursor</code> (the id of the last event you saw). The response carries <code>nextCursor</code> so you can page without repeats.</p>
+</section>
+
+<section class="panel">
+  <h2>The CLI</h2>
+<pre class="code"><code>tapeline serve [--port 4000] [--db ./tapeline.db] [--host 127.0.0.1]
+tapeline channels
+tapeline events [--channel ch_1a2b3c] [--limit 20]
+tapeline inspect ev_9f8e7d6c5b4a
+tapeline key ch_1a2b3c
+tapeline send --channel ch_1a2b3c --url https://example.com/hook --body '{"event":"ping"}'</code></pre>
+  <ul class="bullets">
+    <li><b>tapeline key</b> rotates a channel's secret and prints the new one. The old secret stops working immediately — that is how you recover from a leaked secret without recreating the channel.</li>
+    <li><b>tapeline send</b> signs an event with the channel's own secret and posts it, so you can test a receiver without writing any signing code.</li>
+  </ul>
+</section>
+
+<section class="panel">
+  <h2>Security</h2>
+  <ul class="bullets">
+    <li>Channel secrets are <b>encrypted at rest</b> with AES-256-GCM, using a key derived with scrypt from the master key. The plaintext is shown once, at creation or at rotation, and never written to disk.</li>
+    <li>The master key lives outside the database: <code>TAPELINE_MASTER_KEY</code>, or a <code>0600</code> file next to the database file.</li>
+    <li>A body over 1 MiB is refused with <b>413</b> before it is parsed.</li>
+    <li>Every response carries an <code>x-tapeline-request-id</code>.</li>
+    <li>The server binds to <code>127.0.0.1</code> unless you pass <code>--host</code>.</li>
+    <li><code>GET /channels</code> never returns a secret. Neither does any other route.</li>
+  </ul>
+</section>
+
+<section class="panel" id="report">
+  <h2>Test report</h2>
+  <p>This is the real output of <code>npm test</code>, injected by <code>npm run docs</code> when the page was built. It cannot claim anything the tests do not prove.</p>
+<pre class="code report"><code><!-- REPORT:START -->
+TAP version 13
+  ---
+  duration_ms: 289.071461
+  type: 'test'
+  ...
+  ---
+  duration_ms: 241.036132
+  type: 'test'
+  ...
+  ---
+  duration_ms: 69.036675
+  type: 'test'
+  ...
+  ---
+  duration_ms: 37.147052
+  type: 'test'
+  ...
+  ---
+  duration_ms: 322.130794
+  type: 'test'
+  ...
+  ---
+  duration_ms: 295.415755
+  type: 'test'
+  ...
+  ---
+  duration_ms: 429.395331
+  type: 'test'
+  ...
+  ---
+  duration_ms: 254.98265
+  type: 'test'
+  ...
+  ---
+  duration_ms: 6.446912
+  type: 'test'
+  ...
+  ---
+  duration_ms: 195.48622
+  type: 'test'
+  ...
+  ---
+  duration_ms: 192.827604
+  type: 'test'
+  ...
+  ---
+  duration_ms: 627.886159
+  type: 'test'
+  ...
+  ---
+  duration_ms: 937.092238
+  type: 'test'
+  ...
+  ---
+  duration_ms: 174.909748
+  type: 'test'
+  ...
+  ---
+  duration_ms: 558.952753
+  type: 'test'
+  ...
+  ---
+  duration_ms: 186.408903
+  type: 'test'
+  ...
+  ---
+  duration_ms: 503.359395
+  type: 'test'
+  ...
+  ---
+  duration_ms: 222.531954
+  type: 'test'
+  ...
+  ---
+  duration_ms: 7.307265
+  type: 'test'
+  ...
+  ---
+  duration_ms: 179.629228
+  type: 'test'
+  ...
+  ---
+  duration_ms: 137.356857
+  type: 'test'
+  ...
+  ---
+  duration_ms: 3.758125
+  type: 'test'
+  ...
+  ---
+  duration_ms: 1.437725
+  type: 'test'
+  ...
+  ---
+  duration_ms: 0.476523
+  type: 'test'
+  ...
+  ---
+  duration_ms: 0.895034
+  type: 'test'
+  ...
+  ---
+  duration_ms: 0.704738
+  type: 'test'
+  ...
+  ---
+  duration_ms: 1.580139
+  type: 'test'
+  ...
+  ---
+  duration_ms: 1.666699
+  type: 'test'
+  ...
+  ---
+  duration_ms: 400.931796
+  type: 'test'
+  ...
+  ---
+  duration_ms: 434.23537
+  type: 'test'
+  ...
+  ---
+  duration_ms: 439.930356
+  type: 'test'
+  ...
+  ---
+  duration_ms: 313.509521
+  type: 'test'
+  ...
+  ---
+  duration_ms: 282.816752
+  type: 'test'
+  ...
+  ---
+  duration_ms: 245.723148
+  type: 'test'
+  ...
+  ---
+  duration_ms: 281.231579
+  type: 'test'
+  ...
+  ---
+  duration_ms: 360.06894
+  type: 'test'
+  ...
+  ---
+  duration_ms: 15.901424
+  type: 'test'
+  ...
+  ---
+  duration_ms: 586.892434
+  type: 'test'
+  ...
+  ---
+  duration_ms: 591.919556
+  type: 'test'
+  ...
+  ---
+  duration_ms: 382.857099
+  type: 'test'
+  ...
+  ---
+  duration_ms: 510.853674
+  type: 'test'
+  ...
+  ---
+  duration_ms: 219.156606
+  type: 'test'
+  ...
+  ---
+  duration_ms: 502.644454
+  type: 'test'
+  ...
+  ---
+  duration_ms: 520.267387
+  type: 'test'
+  ...
+  ---
+  duration_ms: 392.009132
+  type: 'test'
+  ...
+  ---
+  duration_ms: 737.302526
+  type: 'test'
+  ...
+  ---
+  duration_ms: 236.135021
+  type: 'test'
+  ...
+  ---
+  duration_ms: 247.613986
+  type: 'test'
+  ...
+  ---
+  duration_ms: 358.670517
+  type: 'test'
+  ...
+  ---
+  duration_ms: 290.924443
+  type: 'test'
+  ...
+  ---
+  duration_ms: 363.134283
+  type: 'test'
+  ...
+  ---
+  duration_ms: 16.981606
+  type: 'test'
+  ...
+  ---
+  duration_ms: 328.838243
+  type: 'test'
+  ...
+  ---
+  duration_ms: 236.459753
+  type: 'test'
+  ...
+  ---
+  duration_ms: 509.527163
+  type: 'test'
+  ...
+  ---
+  duration_ms: 254.270665
+  type: 'test'
+  ...
+  ---
+  duration_ms: 215.887096
+  type: 'test'
+  ...
+  ---
+  duration_ms: 318.333015
+  type: 'test'
+  ...
+  ---
+  duration_ms: 229.48997
+  type: 'test'
+  ...
+  ---
+  duration_ms: 217.292254
+  type: 'test'
+  ...
+  ---
+  duration_ms: 341.532922
+  type: 'test'
+  ...
+  ---
+  duration_ms: 23.864356
+  type: 'test'
+  ...
+  ---
+  duration_ms: 311.185888
+  type: 'test'
+  ...
+  ---
+  duration_ms: 372.330591
+  type: 'test'
+  ...
+  ---
+  duration_ms: 26.125366
+  type: 'test'
+  ...
+  ---
+  duration_ms: 231.60064
+  type: 'test'
+  ...
+  ---
+  duration_ms: 17.144573
+  type: 'test'
+  ...
+  ---
+  duration_ms: 21.958938
+  type: 'test'
+  ...
+  ---
+  duration_ms: 14.745153
+  type: 'test'
+  ...
+1..69
+<!-- REPORT:END --></code></pre>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <span>tapeline — built by Adeyanju Adeola</span>
+    <span><a href="https://github.com/Adeyanju-Adeola24/tapeline">github.com/Adeyanju-Adeola24/tapeline</a></span>
+  </div>
+</footer>
+
+</body>
+</html>

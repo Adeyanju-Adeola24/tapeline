@@ -1,0 +1,20 @@
+{
+  "name": "tapeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A webhook receiver that verifies signatures, rejects duplicates and lets you replay what arrived.",
+  "main": "src/server.js",
+  "bin": {
+    "tapeline": "bin/tapeline.js"
+  },
+  "scripts": {
+    "start": "node bin/tapeline.js serve",
+    "test": "node --test test/*.test.js",
+    "docs": "node scripts/build-docs.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "license": "MIT"
+}
